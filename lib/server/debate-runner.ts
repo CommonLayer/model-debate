@@ -30,6 +30,12 @@ type RunDebateInput = {
   onStatus?: (event: DebateStreamStatusEvent) => void;
 };
 
+type TurnExecutionPlan = {
+  participant: ParticipantSlot;
+  config: DebateSettings["participantA"] | DebateSettings["participantB"];
+  target: ReturnType<typeof resolveModelTarget>;
+};
+
 function createTurn(turn: {
   round: number;
   participant: ParticipantSlot;
@@ -47,6 +53,44 @@ function createTurn(turn: {
     model: turn.model,
     text: turn.text.trim()
   };
+}
+
+function getTurnSequence(
+  input: RunDebateInput,
+  targets: {
+    participantA: ReturnType<typeof resolveModelTarget>;
+    participantB: ReturnType<typeof resolveModelTarget>;
+  }
+): TurnExecutionPlan[] {
+  return [
+    {
+      participant: "B",
+      config: input.settings.participantB,
+      target: targets.participantB
+    },
+    {
+      participant: "A",
+      config: input.settings.participantA,
+      target: targets.participantA
+    }
+  ];
+}
+
+function getTurnStartMessage(
+  language: "fr" | "en",
+  model: string,
+  round: number,
+  stepIndex: number
+): string {
+  if (stepIndex === 0) {
+    return language === "fr"
+      ? `${model} ouvre le tour ${round}.`
+      : `${model} is opening round ${round}.`;
+  }
+
+  return language === "fr"
+    ? `${model} repond au tour ${round}.`
+    : `${model} is responding in round ${round}.`;
 }
 
 export async function runDebate(input: RunDebateInput): Promise<DebateRunResult> {
@@ -79,115 +123,64 @@ export async function runDebate(input: RunDebateInput): Promise<DebateRunResult>
   });
 
   for (let round = 1; round <= input.settings.rounds; round += 1) {
-    input.onStatus?.({
-      type: "status",
-      stage: "turn_start",
-      round,
-      participant: "A",
-      displayName: input.settings.participantA.displayName,
-      model: participantATarget.displayModel,
-      message:
-        language === "fr"
-          ? `${participantATarget.displayModel} ouvre le tour ${round}.`
-          : `${participantATarget.displayModel} is opening round ${round}.`
+    const turnSequence = getTurnSequence(input, {
+      participantA: participantATarget,
+      participantB: participantBTarget
     });
 
-    const aText = await participantATarget.adapter.generate({
-      apiKey: participantATarget.apiKey,
-      model: participantATarget.providerModel,
-      systemPrompt: buildParticipantSystemPrompt(input.settings.participantA, language),
-      userPrompt: buildTurnPrompt({
-        participant: input.settings.participantA,
+    for (const [stepIndex, turnPlan] of turnSequence.entries()) {
+      input.onStatus?.({
+        type: "status",
+        stage: "turn_start",
         round,
-        totalRounds: input.settings.rounds,
-        brief,
-        transcript,
-        sourcePack: input.sourcePack,
-        language
-      }),
-      maxOutputTokens: 900
-    });
-    providersUsed.add(participantATarget.provider);
+        participant: turnPlan.participant,
+        displayName: turnPlan.config.displayName,
+        model: turnPlan.target.displayModel,
+        message: getTurnStartMessage(language, turnPlan.target.displayModel, round, stepIndex)
+      });
 
-    const participantATurn = createTurn({
-      round,
-      participant: "A",
-      displayName: input.settings.participantA.displayName,
-      rolePreset: input.settings.participantA.rolePreset,
-      model: participantATarget.displayModel,
-      text: aText
-    });
+      const text = await turnPlan.target.adapter.generate({
+        apiKey: turnPlan.target.apiKey,
+        model: turnPlan.target.providerModel,
+        systemPrompt: buildParticipantSystemPrompt(turnPlan.config, language),
+        userPrompt: buildTurnPrompt({
+          participant: turnPlan.config,
+          round,
+          totalRounds: input.settings.rounds,
+          brief,
+          transcript,
+          sourcePack: input.sourcePack,
+          language
+        }),
+        maxOutputTokens: 900
+      });
+      providersUsed.add(turnPlan.target.provider);
 
-    transcript.push(participantATurn);
-
-    input.onStatus?.({
-      type: "status",
-      stage: "turn_complete",
-      round,
-      participant: "A",
-      displayName: input.settings.participantA.displayName,
-      model: participantATarget.displayModel,
-      turn: participantATurn,
-      message:
-        language === "fr"
-          ? `${participantATarget.displayModel} a termine le tour ${round}.`
-          : `${participantATarget.displayModel} completed round ${round}.`
-    });
-
-    input.onStatus?.({
-      type: "status",
-      stage: "turn_start",
-      round,
-      participant: "B",
-      displayName: input.settings.participantB.displayName,
-      model: participantBTarget.displayModel,
-      message:
-        language === "fr"
-          ? `${participantBTarget.displayModel} repond au tour ${round}.`
-          : `${participantBTarget.displayModel} is responding in round ${round}.`
-    });
-
-    const bText = await participantBTarget.adapter.generate({
-      apiKey: participantBTarget.apiKey,
-      model: participantBTarget.providerModel,
-      systemPrompt: buildParticipantSystemPrompt(input.settings.participantB, language),
-      userPrompt: buildTurnPrompt({
-        participant: input.settings.participantB,
+      const turn = createTurn({
         round,
-        totalRounds: input.settings.rounds,
-        brief,
-        transcript,
-        sourcePack: input.sourcePack,
-        language
-      }),
-      maxOutputTokens: 900
-    });
-    providersUsed.add(participantBTarget.provider);
+        participant: turnPlan.participant,
+        displayName: turnPlan.config.displayName,
+        rolePreset: turnPlan.config.rolePreset,
+        model: turnPlan.target.displayModel,
+        text
+      });
 
-    const participantBTurn = createTurn({
-      round,
-      participant: "B",
-      displayName: input.settings.participantB.displayName,
-      rolePreset: input.settings.participantB.rolePreset,
-      model: participantBTarget.displayModel,
-      text: bText
-    });
+      transcript.push(turn);
 
-    transcript.push(participantBTurn);
-
-    input.onStatus?.({
-      type: "status",
-      stage: "turn_complete",
-      round,
-      participant: "B",
-      displayName: input.settings.participantB.displayName,
-      model: participantBTarget.displayModel,
-      turn: participantBTurn,
-      message:
-        language === "fr"
-          ? `${participantBTarget.displayModel} a termine le tour ${round}.`
-          : `${participantBTarget.displayModel} completed round ${round}.`
-    });
+      input.onStatus?.({
+        type: "status",
+        stage: "turn_complete",
+        round,
+        participant: turnPlan.participant,
+        displayName: turnPlan.config.displayName,
+        model: turnPlan.target.displayModel,
+        turn,
+        message:
+          language === "fr"
+            ? `${turnPlan.target.displayModel} a termine le tour ${round}.`
+            : `${turnPlan.target.displayModel} completed round ${round}.`
+      });
+    }
   }
 
   input.onStatus?.({
