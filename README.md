@@ -36,8 +36,8 @@ The screenshots use a public demo repository (`octocat/Hello-World`) so the flow
 
 Model Debate runs one opinionated workflow:
 
-- a `critic` opens each round by pressure-testing the thesis, fragilities, and invariants
-- a `builder` answers with implementation choices, sequencing, and safeguards
+- a `builder` opens each round with implementation choices, sequencing, and safeguards
+- a `critic` answers by pressure-testing the proposal, fragilities, and invariants
 - both participants receive the full transcript so far at every turn
 - the final output is a structured synthesis, not a chat recap
 - selected source files can be resolved into excerpt packs and cited with `[SRC-x]` markers
@@ -46,9 +46,9 @@ Model Debate runs one opinionated workflow:
 
 **Topic:** Should we migrate our REST API to GraphQL?
 
-**Critic (round 1):** The existing REST surface has 34 endpoints with inconsistent pagination contracts `[SRC-1]`. A GraphQL migration doesn't fix that — it just moves the inconsistency into resolver logic. The real risk is that client teams will over-fetch through nested queries before any rate-limiting layer is in place.
-
 **Builder (round 1):** The pagination inconsistency is real but scoped to 6 endpoints `[SRC-2]`. Those can be normalized as a pre-migration step. On over-fetching: depth limiting and query cost analysis are standard and can be added before any client goes to production. The migration unlocks typed schema sharing across three client teams that currently maintain hand-written API wrappers.
+
+**Critic (round 1):** The existing REST surface has 34 endpoints with inconsistent pagination contracts `[SRC-1]`. A GraphQL migration doesn't fix that — it just moves the inconsistency into resolver logic. The real risk is that client teams will over-fetch through nested queries before any rate-limiting layer is in place.
 
 **Synthesis:** Proceed with a scoped migration. Normalize the 6 inconsistent endpoints first. Gate production client access on query cost limits. Prioritize the two client teams already using codegen — they absorb the most wrapper maintenance cost today.
 

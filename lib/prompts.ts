@@ -32,28 +32,101 @@ const FRENCH_WORD_MARKERS = [
   " ou ",
   " de ",
   " du ",
+  " au ",
+  " aux ",
+  " est ",
+  " sont ",
+  " ce ",
+  " cette ",
+  " ces ",
+  " qui ",
+  " que ",
+  " quoi ",
+  " dont ",
+  " dans ",
+  " sur ",
+  " pas ",
+  " plus ",
+  " il ",
+  " elle ",
+  " on ",
+  " nous ",
+  " vous ",
+  " faut ",
+  " besoin ",
+  " comment ",
+  " pourquoi ",
+  " corrige ",
+  " corriger ",
   " pour ",
   " avec ",
   " sans ",
   " doit ",
-  " faire ",
-  " vision ",
-  " objectif ",
-  " debat ",
-  " preuve ",
-  " architecture ",
-  " priorite ",
-  " priorités ",
-  " contraintes ",
-  " contexte "
+  " faire "
 ];
 
-function scoreFrenchText(value: string): number {
-  const normalized = ` ${value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")} `;
+const ENGLISH_WORD_MARKERS = [
+  " the ",
+  " a ",
+  " an ",
+  " and ",
+  " or ",
+  " of ",
+  " to ",
+  " is ",
+  " are ",
+  " this ",
+  " that ",
+  " these ",
+  " those ",
+  " with ",
+  " without ",
+  " should ",
+  " need ",
+  " needs ",
+  " how ",
+  " why ",
+  " fix ",
+  " improve "
+];
 
-  return FRENCH_WORD_MARKERS.reduce((score, marker) => {
-    return normalized.includes(marker) ? score + 1 : score;
-  }, 0);
+const FRENCH_STRONG_PATTERNS = [
+  /\b(?:j|c|d|l|m|n|s|t)'\w+/i,
+  /\bqu(?:'|\u2019)\w+/i,
+  /\bfaut-il\b/i,
+  /\best-ce\b/i,
+  /\bc(?:'|\u2019)est\b/i,
+  /\bj(?:'|\u2019)ai\b/i
+];
+
+const FRENCH_DIACRITIC_PATTERN = /[àâäæçéèêëîïôœöùûüÿ]/i;
+
+function normalizeForLanguageDetection(value: string): string {
+  return ` ${value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")} `;
+}
+
+function countMarkerOccurrences(normalized: string, marker: string): number {
+  let score = 0;
+  let cursor = 0;
+
+  while (true) {
+    const nextIndex = normalized.indexOf(marker, cursor);
+
+    if (nextIndex === -1) {
+      return score;
+    }
+
+    score += 1;
+    cursor = nextIndex + marker.length;
+  }
+}
+
+function scoreMarkers(normalized: string, markers: string[]): number {
+  return markers.reduce((score, marker) => score + countMarkerOccurrences(normalized, marker), 0);
+}
+
+function scoreStrongPatterns(value: string, patterns: RegExp[]): number {
+  return patterns.reduce((score, pattern) => score + (pattern.test(value) ? 2 : 0), 0);
 }
 
 export function detectDebateLanguage(settings: Pick<DebateSettings, "topic" | "objective" | "notes">): DebateLanguage {
@@ -63,7 +136,26 @@ export function detectDebateLanguage(settings: Pick<DebateSettings, "topic" | "o
     return "en";
   }
 
-  return scoreFrenchText(sample) >= 2 ? "fr" : "en";
+  const normalized = normalizeForLanguageDetection(sample);
+  const frenchScore =
+    scoreMarkers(normalized, FRENCH_WORD_MARKERS) +
+    scoreStrongPatterns(sample, FRENCH_STRONG_PATTERNS) +
+    (FRENCH_DIACRITIC_PATTERN.test(sample) ? 2 : 0);
+  const englishScore = scoreMarkers(normalized, ENGLISH_WORD_MARKERS);
+
+  if (frenchScore > englishScore) {
+    return "fr";
+  }
+
+  if (englishScore > frenchScore) {
+    return "en";
+  }
+
+  if (FRENCH_DIACRITIC_PATTERN.test(sample) || scoreStrongPatterns(sample, FRENCH_STRONG_PATTERNS) > 0) {
+    return "fr";
+  }
+
+  return frenchScore > 0 ? "fr" : "en";
 }
 
 function scoreKeywordMatches(sample: string, keywords: string[]): number {
@@ -407,6 +499,25 @@ export function getRolePresetLabel(rolePreset: ParticipantRolePreset): string {
   return rolePreset === "critic" ? DEFAULT_CRITIC_DISPLAY_NAME : DEFAULT_BUILDER_DISPLAY_NAME;
 }
 
+function getOpeningTurnInstruction(
+  language: DebateLanguage,
+  rolePreset: ParticipantRolePreset
+): string {
+  if (language === "fr") {
+    if (rolePreset === "critic") {
+      return "Tu ouvres le debat. Il n'y a encore aucune position adverse formulee. Pose la these, nomme les fragilites, puis dis ce qu'il faudrait prouver avant de considerer le socle solide. Ne formule pas ta sortie comme une reponse ou un desaccord avec quelqu'un.";
+    }
+
+    return "Tu ouvres le debat. Il n'y a encore aucune position adverse formulee. Propose une architecture executable, ses garde-fous, puis les priorites de livraison. Ne formule pas ta sortie comme une reponse ou un desaccord avec quelqu'un.";
+  }
+
+  if (rolePreset === "critic") {
+    return "You are opening the debate. No opposing position has been stated yet. Set the thesis, name the fragilities, then state what would need to be proven before calling the foundation solid. Do not frame your output as a reply or a disagreement with someone.";
+  }
+
+  return "You are opening the debate. No opposing position has been stated yet. Propose an executable architecture, its safeguards, and the delivery priorities. Do not frame your output as a reply or a disagreement with someone.";
+}
+
 export function buildParticipantSystemPrompt(
   participant: ParticipantConfig,
   language: DebateLanguage
@@ -446,12 +557,15 @@ export function buildTurnPrompt(input: {
   language: DebateLanguage;
 }): string {
   const rolePreset = getRolePresetDefinitions(input.language)[input.participant.rolePreset];
+  const isOpeningTurn = input.transcript.length === 0;
   const outputRules =
     input.language === "fr"
       ? [
           "- 220 a 320 mots.",
           "- 3 a 5 points numerotes.",
-          "- Cite au moins 1 desaccord net si necessaire.",
+          isOpeningTurn
+            ? "- Comme tu ouvres le debat, n'ecris pas 'desaccord net', 'je reponds', 'je contredis' ou une formule equivalente."
+            : "- S'il existe deja une position adverse dans le transcript, cite au moins 1 desaccord net si necessaire.",
           "- Reste technique, concret, sans flatterie.",
           "- Texte brut uniquement dans les tours de debat. Pas de titres Markdown, pas de gras, pas de blocs de code, pas de mise en forme decorative.",
           "- Termine par 'Priorite immediate:' suivi d'une action unique."
@@ -459,7 +573,9 @@ export function buildTurnPrompt(input: {
       : [
           "- 220 to 320 words.",
           "- 3 to 5 numbered points.",
-          "- State at least 1 clear disagreement when needed.",
+          isOpeningTurn
+            ? "- Because you are opening the debate, do not write 'clear disagreement', 'I reply', 'I contradict', or equivalent phrasing."
+            : "- If an opposing position already exists in the transcript, state at least 1 clear disagreement when needed.",
           "- Stay technical, concrete, and non-flattering.",
           "- Plain text only in debate turns. No Markdown headings, bold markers, code fences, or decorative formatting.",
           "- End with 'Immediate priority:' followed by exactly one action."
@@ -492,7 +608,9 @@ export function buildTurnPrompt(input: {
       renderTranscript(input.transcript, input.language),
       "Consigne de sortie:",
       ...outputRules,
-      rolePreset.turnStance
+      isOpeningTurn
+        ? getOpeningTurnInstruction(input.language, input.participant.rolePreset)
+        : rolePreset.turnStance
     ].join("\n\n");
   }
 
@@ -506,7 +624,9 @@ export function buildTurnPrompt(input: {
     renderTranscript(input.transcript, input.language),
     "Output instructions:",
     ...outputRules,
-    rolePreset.turnStance
+    isOpeningTurn
+      ? getOpeningTurnInstruction(input.language, input.participant.rolePreset)
+      : rolePreset.turnStance
   ].join("\n\n");
 }
 
